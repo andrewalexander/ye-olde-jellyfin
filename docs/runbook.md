@@ -248,15 +248,21 @@ Finally, add a torrent-IP checker such as ipleak.net's. Its tracker should repor
 Its process can only see two places on the data drives, `musicDir` and the download folder. The usual mount roots (`/mnt`, `/media`, `/srv`, `/run/media`) are empty in its mount namespace, with only those two bound back in, so no path reaches anything else on the drive.
 
 **Set up:**
-1. **Fill in the module.** Import `jellyfin.nixosModules.lidarr` and set `services.mediaStack.lidarr = { enable = true; musicDir = "<the Jellyfin music library>"; }`. `musicDir` must be group `media` and setgid (`2775`). Lidarr adds `Artist/Album` folders and leaves the existing ones alone. Rebuild.
-2. **In Lidarr's UI** (`http://<B-IP>:8686`):
-   - Settings → General: set up authentication.
+1. **Create its secrets** before the first start. Until it has a login, Lidarr hands its API key to anyone who loads the page, so the module sets the login itself and won't build without these:
+   ```sh
+   sudo install -m 0400 /dev/stdin /var/lib/secrets/lidarr.env <<< "LIDARR__AUTH__APIKEY=$(openssl rand -hex 16)"
+   sudo install -m 0400 /dev/stdin /var/lib/secrets/lidarr-login.json <<< '{"username": "<you>", "password": "<a password>"}'
+   ```
+   The key in `lidarr.env` replaces any key Lidarr made itself. The login is applied on every start, so change it by editing the file and restarting `lidarr`.
+2. **Fill in the module.** Import `jellyfin.nixosModules.lidarr` and set `services.mediaStack.lidarr = { enable = true; musicDir = "<the Jellyfin music library>"; environmentFile = "/var/lib/secrets/lidarr.env"; credentialsFile = "/var/lib/secrets/lidarr-login.json"; }`. `musicDir` must be group `media` and setgid (`2775`). Lidarr adds `Artist/Album` folders and leaves the existing ones alone. Rebuild. Every client has to log in, the LAN and tailnet included.
+3. **In Lidarr's UI** (`http://<B-IP>:8686`), logged in:
    - Media Management: root folder `musicDir`. Under Importing, turn **off** "Use Hardlinks instead of Copy", so downloads stay where they are and keep seeding. Leave "Rename Tracks" off to keep the existing folders as they are.
    - Download Clients: Transmission, host `10.200.0.2`, port `9091`, with the RPC username and password from `transmissionCredentialsFile`. Leave Completed Download Handling on and "Remove Completed" off.
    - Indexers: Torznab, URL `http://10.200.0.2:9117/api/v2.0/indexers/<indexer>/results/torznab/`, with Jackett's API key. Add music indexers in Jackett first.
    - Optional, Connect: Emby / Jellyfin at `127.0.0.1:8097` with a Jellyfin API key, to rescan the library after each import.
-3. **Check:**
+4. **Check:**
    ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' http://<B-IP>:8686/api/v1/system/status   # 401
    ss -ltnp | grep -E ':868[67]'   # Lidarr on 127.0.0.1:8687, Caddy on *:8686
    sudo nsenter -t "$(systemctl show -p MainPID --value lidarr)" -m ls /mnt/<drive>   # only the library and downloads
    ```

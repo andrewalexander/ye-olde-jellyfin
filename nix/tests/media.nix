@@ -31,6 +31,8 @@ let
     networking.hosts.${server} = [ "jellyfin.test" ];
   };
 
+  lidarrKey = "0123456789abcdef0123456789abcdef";
+
   localAddress = pkgs.writeShellScript "local-address" ''
     ${pkgs.curl}/bin/curl -fsSk --max-time 10 "$1/System/Info/Public" | ${pkgs.jq}/bin/jq -r .LocalAddress
   '';
@@ -58,13 +60,19 @@ in
       domain = "jellyfin.test";
     };
     # A library and downloads on the "drive", next to a folder Lidarr must not see.
+    # A space in the library's name, as systemd settings split on spaces.
     services.mediaStack.lidarr = {
       enable = true;
-      musicDir = "/mnt/media/Music";
+      musicDir = "/mnt/media/My Music";
       downloadDir = "/mnt/media/Downloads";
+      environmentFile = "/etc/lidarr-test.env";
+      credentialsFile = "/etc/lidarr-test-login.json";
     };
+    # Test-only secrets. A real host keeps these root-only, outside /etc.
+    environment.etc."lidarr-test.env".text = "LIDARR__AUTH__APIKEY=${lidarrKey}\n";
+    environment.etc."lidarr-test-login.json".text = builtins.toJSON { username = "tester"; password = "test-password-1"; };
     systemd.tmpfiles.rules = [
-      "d /mnt/media/Music 2775 root media -"
+      "d '/mnt/media/My Music' 2775 root media -"
       "d /mnt/media/Downloads 2775 root media -"
       "d /mnt/media/backup 0755 root root -"
       "f /mnt/media/backup/secret 0644 root root - secret"
@@ -245,12 +253,29 @@ in
         # and nothing else: no path, traversal included, reaches backup/.
         pid = server.succeed("systemctl show -p MainPID --value lidarr").strip()
         ns = f"nsenter -t {pid} -m"
-        assert server.succeed(f"{ns} ls -A /mnt/media").split() == ["Downloads", "Music"]
+        assert sorted(server.succeed(f"{ns} ls -A /mnt/media").splitlines()) == ["Downloads", "My Music"]
         server.fail(f"{ns} cat /mnt/media/backup/secret")
-        server.fail(f"{ns} cat /mnt/media/Music/../backup/secret")
+        server.fail(f"{ns} cat '/mnt/media/My Music/../backup/secret'")
         # ReadWritePaths: the library isn't on the read-only system view.
-        server.succeed(f"{ns} touch /mnt/media/Music/.probe")
-        server.succeed("rm /mnt/media/Music/.probe")
+        server.succeed(f"{ns} touch '/mnt/media/My Music/.probe'")
+        server.succeed("rm '/mnt/media/My Music/.probe'")
+
+    with subtest("Lidarr needs a login from every client, and never hands out its key"):
+        server.wait_for_unit("lidarr-credentials.service")
+        base = "http://${server}:8686"
+        # Anonymous: no key in initialize.json, and the API refuses.
+        body = client.succeed(f"curl -sS --max-time 10 {base}/initialize.json || true")
+        assert "${lidarrKey}" not in body, body
+        assert client.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 10 {base}/api/v1/system/status") == "401"
+        # The key from environmentFile is the one in use.
+        client.succeed(f"curl -fsS --max-time 10 -H 'X-Api-Key: ${lidarrKey}' {base}/api/v1/system/status")
+        # The login from credentialsFile works; a wrong password doesn't.
+        login = "curl -sS --max-time 10 -c /tmp/jar -o /dev/null -w '%{{redirect_url}}' --data-urlencode username=tester --data-urlencode password={pw} --data-urlencode rememberMe=on " + base + "/login"
+        assert "loginFailed" in client.succeed(login.format(pw="wrong")), "a wrong password was accepted"
+        assert "loginFailed" not in client.succeed(login.format(pw="test-password-1"))
+        # Logged in, the UI gets the key it then calls the API with.
+        assert "${lidarrKey}" in client.succeed(f"curl -fsS --max-time 10 -b /tmp/jar {base}/initialize.json")
+        print(server.succeed("systemd-analyze security lidarr --no-pager | tail -1"))
 
     with subtest("data left by a previous user is taken over on start"):
         server.succeed("systemctl stop jellyfin")
