@@ -43,8 +43,8 @@ in
   nodes.outsider = clientTools;
 
   nodes.server = { pkgs, ... }: {
-    imports = [ monitoring.nixosModules.default ../media.nix ];
-    virtualisation.memorySize = 2048;
+    imports = [ monitoring.nixosModules.default ../media.nix ../lidarr.nix ];
+    virtualisation.memorySize = 3072; # Jellyfin and Lidarr together
     virtualisation.diskSize = 8192; # Jellyfin won't start with under 2G free
     services.dnscount = {
       enable = true;
@@ -57,6 +57,18 @@ in
       serverAddress = server;
       domain = "jellyfin.test";
     };
+    # A library and downloads on the "drive", next to a folder Lidarr must not see.
+    services.mediaStack.lidarr = {
+      enable = true;
+      musicDir = "/mnt/media/Music";
+      downloadDir = "/mnt/media/Downloads";
+    };
+    systemd.tmpfiles.rules = [
+      "d /mnt/media/Music 2775 root media -"
+      "d /mnt/media/Downloads 2775 root media -"
+      "d /mnt/media/backup 0755 root root -"
+      "f /mnt/media/backup/secret 0644 root root - secret"
+    ];
     # A local certificate, since this test can't reach Let's Encrypt.
     services.caddy.virtualHosts."jellyfin.test".extraConfig = "tls internal";
     environment.systemPackages = [ pkgs.curl pkgs.iproute2 pkgs.procps pkgs.util-linux pkgs.shadow pkgs.python3 pkgs.jq ];
@@ -217,6 +229,28 @@ in
         client.succeed("curl -fsS --max-time 10 http://${server}:8082/api/ips | jq -e 'type == \"array\"'")
         # The explorer itself only listens on localhost.
         server.fail("ss -ltnH | awk '{print $4}' | grep -E ':8090$' | grep -v '^127.0.0.1:'")
+
+    with subtest("Lidarr is LAN-only behind Caddy, and sees only the library and downloads"):
+        server.wait_for_unit("lidarr.service")
+        server.wait_until_succeeds("curl -fsS --max-time 5 http://127.0.0.1:8687/ping | grep -qi ok", timeout=300)
+        # Lidarr on localhost:8687 only; Caddy holds 8686 on every address.
+        listening = server.succeed("ss -ltnpH")
+        print(listening)
+        lidarr = [l for l in listening.splitlines() if "Lidarr" in l]
+        assert lidarr and all("127.0.0.1:8687 " in l for l in lidarr), lidarr
+        assert "caddy" in [l for l in listening.splitlines() if "*:8686 " in l or "]:8686 " in l][0], listening
+        client.succeed("curl -fsS --max-time 5 http://${server}:8686/ping | grep -qi ok")
+        outsider.fail("curl -fsS --max-time 5 http://${server}:8686/ping")
+        # Inside the unit's mount namespace, the drive holds those two folders
+        # and nothing else: no path, traversal included, reaches backup/.
+        pid = server.succeed("systemctl show -p MainPID --value lidarr").strip()
+        ns = f"nsenter -t {pid} -m"
+        assert server.succeed(f"{ns} ls -A /mnt/media").split() == ["Downloads", "Music"]
+        server.fail(f"{ns} cat /mnt/media/backup/secret")
+        server.fail(f"{ns} cat /mnt/media/Music/../backup/secret")
+        # ReadWritePaths: the library isn't on the read-only system view.
+        server.succeed(f"{ns} touch /mnt/media/Music/.probe")
+        server.succeed("rm /mnt/media/Music/.probe")
 
     with subtest("data left by a previous user is taken over on start"):
         server.succeed("systemctl stop jellyfin")

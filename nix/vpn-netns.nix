@@ -81,6 +81,17 @@ in
       type = types.str;
       description = "Where Transmission saves files.";
     };
+    incompleteDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/mnt/media/Downloads/.incomplete";
+      description = ''
+        Where Transmission keeps unfinished downloads, so downloadDir only ever
+        holds complete ones (what Lidarr and friends pick up). Null keeps them
+        in downloadDir. Set it here, not in the web UI: the module rewrites
+        settings.json on every start.
+      '';
+    };
     transmissionCredentialsFile = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -166,7 +177,8 @@ in
       credentialsFile = lib.mkIf (cfg.transmissionCredentialsFile != null) cfg.transmissionCredentialsFile;
       settings = {
         download-dir = cfg.downloadDir;
-        incomplete-dir-enabled = false;
+        incomplete-dir-enabled = cfg.incompleteDir != null;
+        incomplete-dir = lib.mkIf (cfg.incompleteDir != null) cfg.incompleteDir;
         umask = "002";
         rpc-bind-address = nsSide;
         rpc-authentication-required = cfg.transmissionCredentialsFile != null;
@@ -182,9 +194,9 @@ in
       requires = [ "transmission-setup.service" ];
       after = [ "transmission-setup.service" ] ++ namespaced.after;
       # Fail rather than write to the root disk if the drive isn't mounted.
-      unitConfig.RequiresMountsFor = [ cfg.downloadDir ];
+      unitConfig.RequiresMountsFor = [ cfg.downloadDir ] ++ lib.optional (cfg.incompleteDir != null) cfg.incompleteDir;
     };
-    systemd.services.transmission-setup.unitConfig.RequiresMountsFor = [ cfg.downloadDir ];
+    systemd.services.transmission-setup.unitConfig.RequiresMountsFor = [ cfg.downloadDir ] ++ lib.optional (cfg.incompleteDir != null) cfg.incompleteDir;
 
     services.jackett = {
       enable = true;

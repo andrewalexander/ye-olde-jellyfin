@@ -17,7 +17,7 @@ let
   jellyfinPort = 8097;
   jellyfin = "127.0.0.1:${toString jellyfinPort}";
   vpnUIs = "10.200.0.2"; # vpn-netns.nix nsSide
-  lanPorts = [ 8096 9091 9117 explorerPort ];
+  lanPorts = map lib.toInt (lib.attrNames cfg.lanSites);
   # The dnscount explorer (table UI), LAN only like the torrent UIs.
   explorerPort = 8082;
 
@@ -117,6 +117,15 @@ in
       defaultText = lib.literalExpression "config.services.mediaStack.lans";
       description = "Networks that fail2ban never bans, so a mistyped password at home can't lock you out.";
     };
+    lanSites = mkOption {
+      type = types.attrsOf types.str;
+      internal = true;
+      description = ''
+        LAN-only front doors, port -> upstream. Each gets a plain-HTTP Caddy site
+        that aborts anything outside `lans`, and a firewall rule opening the port
+        to `lans` only. Other modules (lidarr.nix) add theirs here.
+      '';
+    };
     domain = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -130,6 +139,16 @@ in
   };
 
   config = {
+    services.mediaStack.lanSites = {
+      # The port LAN apps (Roku) expect after discovery. Plain HTTP.
+      "8096" = jellyfin;
+      # Torrent UIs: never on the public site.
+      "9091" = "${vpnUIs}:9091";
+      "9117" = "${vpnUIs}:9117";
+      # dnscount's table explorer: read-only, no password, never public.
+      ${toString explorerPort} = config.services.dnscount.explore.addr;
+    };
+
     services.jellyfin = {
       enable = true;
       openFirewall = false; # the firewall rules below open only what's needed
@@ -164,15 +183,8 @@ in
         }
       '';
 
-      virtualHosts = {
-        # The port LAN apps (Roku) expect after discovery. Plain HTTP.
-        "http://:8096" = lanSite jellyfin;
-        # Torrent UIs: never on the public site.
-        "http://:9091" = lanSite "${vpnUIs}:9091";
-        "http://:9117" = lanSite "${vpnUIs}:9117";
-        # dnscount's table explorer: read-only, no password, never public.
-        "http://:${toString explorerPort}" = lanSite config.services.dnscount.explore.addr;
-      } // lib.optionalAttrs (cfg.domain != null) {
+      virtualHosts = lib.mapAttrs' (port: upstream: lib.nameValuePair "http://:${port}" (lanSite upstream)) cfg.lanSites
+      // lib.optionalAttrs (cfg.domain != null) {
         # Internet and LAN-by-name (split-horizon DNS points the name at this host).
         ${cfg.domain} = {
           logFormat = accessLog;

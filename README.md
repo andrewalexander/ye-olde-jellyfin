@@ -18,6 +18,7 @@ NixOS modules:
 |---|---|
 | `nixosModules.default` | Jellyfin + Caddy (`services.mediaStack`) with ye-olde-monitoring and its fail2ban guard turned on |
 | `nixosModules.vpnNamespace` | optional: the Mullvad-only namespace for downloads (`services.vpnNamespace`) |
+| `nixosModules.lidarr` | optional: Lidarr, LAN-only, copying finished albums into the music library (`services.mediaStack.lidarr`) |
 | `nixosModules.wifiWatchdog` | optional: recovers a Wi-Fi link that stops passing traffic while still "connected" |
 
 ```nix
@@ -37,7 +38,7 @@ inputs.jellyfin.url = "github:andrewalexander/ye-olde-jellyfin";
 
 - **Caddy fronts everything.** Jellyfin moves to 8097, which the firewall keeps closed, and Caddy takes 8096. LAN apps (Roku) find us through discovery (UDP 7359), which advertises Caddy's address (:8096). Means it is transparent to jellyfin clients but we get to sit in the middle
 - **`domain`** adds a TLS site and opens 80/443. It's only reachable from the internet once the router forwards 443.
-- **LAN-only front doors** on 8096 (Jellyfin), 8082 (the monitoring explorer), and 9091/9117 (the torrent UIs). The firewall only opens these to `lans`, and Caddy aborts any source outside `lans`.
+- **LAN-only front doors** on 8096 (Jellyfin), 8082 (the monitoring explorer), 9091/9117 (the torrent UIs), and 8686 (Lidarr, if enabled). The firewall only opens these to `lans`, and Caddy aborts any source outside `lans`.
 - **Caddy writes the log** that monitoring reads. Credentials that Jellyfin clients put in URLs and headers are stripped before they reach disk.
 - **Jellyfin owns nothing it doesn't need.** It runs as its own user, shares the library through the `media` group, and can't reach the torrent UIs (`jellyfinDeny`). The module also owns `network.xml`, so make network changes in the module, not the dashboard.
 - **Caddy is sandboxed.** It gets no capabilities beyond binding low ports, a read-only system, and no HTTP/3 (the router only forwards TCP).
@@ -66,7 +67,7 @@ e.g. requesting `/.env` twice gets you banned, and `dnscount-admin report bans` 
 
 ## Development test
 
-`nix build .#checks.x86_64-linux.media` and `.vpn` boot VMs (KVM needed). The media test covers discovery, the firewall, redaction, Jellyfin's isolation, and bans (login, probe, Jellyfin's own 404s). The VPN test runs against a fake Mullvad server and covers the kill switch and DNS leaks.
+`nix build .#checks.x86_64-linux.media` and `.vpn` boot VMs (KVM needed). The media test covers discovery, the firewall, redaction, Jellyfin's isolation, bans (login, probe, Jellyfin's own 404s), and Lidarr's LAN-only site and mount isolation. The VPN test runs against a fake Mullvad server and covers the kill switch and DNS leaks.
 
 ## License
 

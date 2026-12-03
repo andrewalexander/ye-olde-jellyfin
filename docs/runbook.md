@@ -198,7 +198,7 @@ In both cases, point the DNS record at the VPS, and restrict the router's port f
 ## Operating it
 
 Once it faces the internet, the daily routine, the explorer, IDS alerts, bans and threat feeds are all in [ye-olde-monitoring's README](https://github.com/andrewalexander/ye-olde-monitoring#reading-it). Two things specific to this stack:
-- The explorer is at `http://<B-IP>:8082/` from the LAN. It has no password: Caddy aborts anything from outside the private ranges, the firewall only opens 8082 to the LANs, and the router never forwards it.
+- The explorer is at `http://<B-IP>:8082/` from the LAN. It has no password: Caddy aborts anything from outside `lans`, the firewall only opens 8082 to the LANs, and the router never forwards it.
 - To check that the hardening holds: `systemd-analyze security caddy` should score well below 7.8, and from cellular, requesting `/.env` twice should get the phone banned, with `report bans` showing 0 hits during the ban.
 
 ## Optional: downloads behind Mullvad
@@ -239,6 +239,28 @@ Finally, add a torrent-IP checker such as ipleak.net's. Its tracker should repor
 - Mullvad removed port forwarding in 2023, so Transmission gets no incoming peer connections. Expect fewer peers.
 - Jellyfin can't reach the torrent UIs (`services.mediaStack.jellyfinDeny`), so a compromised public service can't drive them. Caddy still can, since it's a separate service.
 - If B is on Wi-Fi, `jellyfin.nixosModules.wifiWatchdog` recovers a link that silently stops passing traffic. Don't run `tcpdump` over a laptop's Wi-Fi: that can trigger exactly this kind of stall.
+- Set `services.vpnNamespace.incompleteDir` (for example `<downloadDir>/.incomplete`) so downloadDir only ever holds finished downloads. Set it in Nix, not in Transmission's UI: the module rewrites `settings.json` on every start, so a UI change only lasts until the next restart.
+
+## Optional: music with Lidarr
+
+`nix/lidarr.nix` (`services.mediaStack.lidarr`) adds Lidarr on top of the namespace's Transmission and Jackett. It finds an album through Jackett, Transmission downloads it, and once the download is finished, Lidarr copies it into the music library Jellyfin already scans. Lidarr runs on B's normal uplink: it only talks to its metadata API and MusicBrainz, and to the UIs at 10.200.0.2 over the veth. It listens on localhost:8687, behind Caddy's LAN-only site at `http://<B-IP>:8686`.
+
+Its process can only see two places on the data drives, `musicDir` and the download folder. The usual mount roots (`/mnt`, `/media`, `/srv`, `/run/media`) are empty in its mount namespace, with only those two bound back in, so no path reaches anything else on the drive.
+
+**Set up:**
+1. **Fill in the module.** Import `jellyfin.nixosModules.lidarr` and set `services.mediaStack.lidarr = { enable = true; musicDir = "<the Jellyfin music library>"; }`. `musicDir` must be group `media` and setgid (`2775`). Lidarr adds `Artist/Album` folders and leaves the existing ones alone. Rebuild.
+2. **In Lidarr's UI** (`http://<B-IP>:8686`):
+   - Settings → General: set up authentication.
+   - Media Management: root folder `musicDir`. Under Importing, turn **off** "Use Hardlinks instead of Copy", so downloads stay where they are and keep seeding. Leave "Rename Tracks" off to keep the existing folders as they are.
+   - Download Clients: Transmission, host `10.200.0.2`, port `9091`, with the RPC username and password from `transmissionCredentialsFile`. Leave Completed Download Handling on and "Remove Completed" off.
+   - Indexers: Torznab, URL `http://10.200.0.2:9117/api/v2.0/indexers/<indexer>/results/torznab/`, with Jackett's API key. Add music indexers in Jackett first.
+   - Optional, Connect: Emby / Jellyfin at `127.0.0.1:8097` with a Jellyfin API key, to rescan the library after each import.
+3. **Check:**
+   ```sh
+   ss -ltnp | grep -E ':868[67]'   # Lidarr on 127.0.0.1:8687, Caddy on *:8686
+   sudo nsenter -t "$(systemctl show -p MainPID --value lidarr)" -m ls /mnt/<drive>   # only the library and downloads
+   ```
+   Add one album in Lidarr and search for it. It should download into `incompleteDir`, then move into downloadDir. A copy (`stat` shows 1 link) then appears in `musicDir`, and after a scan, in Jellyfin.
 
 ## Later
 

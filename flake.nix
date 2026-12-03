@@ -26,6 +26,8 @@
         media = ./nix/media.nix;
         # Optional: Transmission + Jackett confined to a Mullvad-only namespace.
         vpnNamespace = ./nix/vpn-netns.nix;
+        # Optional: Lidarr, LAN-only, using the namespace's Transmission and Jackett.
+        lidarr = ./nix/lidarr.nix;
         # Optional: for a server on Wi-Fi whose link can stall silently.
         wifiWatchdog = ./nix/wifi-watchdog.nix;
       };
